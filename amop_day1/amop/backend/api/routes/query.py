@@ -1,13 +1,13 @@
 import json
 import uuid
 import asyncio
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, BackgroundTasks
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from backend.core.security import validate_api_key, sanitize_query
-from backend.db.session import get_db
-from backend.db.repositories import QueryLogRepo, AgentTraceRepo
+from backend.db.session import get_db, SessionLocal
+from backend.db.repositories import QueryLogRepo, AgentTraceRepo, LLMJudgeRepo
 from backend.schemas.work_order import QueryRequest, QueryResponse, SourceDoc
 from backend.agents import run_agent_graph, stream_agent_graph
 from backend.core.logging import get_logger
@@ -16,9 +16,40 @@ logger = get_logger(__name__)
 router = APIRouter()
 
 
+def _run_judge_background(
+    request_id: str,
+    query: str,
+    answer: str,
+    sources: list[dict],
+    intent: str | None,
+) -> None:
+    """Score a completed response with the LLM judge and persist the scores."""
+    try:
+        from evaluation.judge import score_response
+
+        source_texts = [
+            f"Machine {s['machine_id']} | Issue: {s['issue_description']} | "
+            f"Notes: {s.get('technician_notes') or 'N/A'}"
+            for s in sources
+        ]
+        scores = score_response(query, answer, source_texts, intent)
+        with SessionLocal() as db:
+            LLMJudgeRepo(db).create(request_id, scores)
+        logger.info(
+            "LLM judge scored response",
+            extra={"request_id": request_id, "overall": scores["overall"], "passed": scores["passed"]},
+        )
+    except Exception as exc:
+        logger.warning(
+            "LLM judge background task failed",
+            extra={"request_id": request_id, "error": str(exc)},
+        )
+
+
 @router.post("/query", response_model=QueryResponse, dependencies=[Depends(validate_api_key)])
 async def query_endpoint(
     request: QueryRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> QueryResponse:
     """
@@ -49,6 +80,16 @@ async def query_endpoint(
         response_text=result["answer"],
         latency_ms=result["latency_ms"],
         retrieved_doc_ids=[s["id"] for s in result["sources"]],
+    )
+
+    # Score the response in the background (non-blocking)
+    background_tasks.add_task(
+        _run_judge_background,
+        request_id,
+        clean_query,
+        result["answer"],
+        result["sources"],
+        result.get("intent"),
     )
 
     # Persist per-agent traces
@@ -94,6 +135,7 @@ async def query_endpoint(
 @router.post("/query/stream", dependencies=[Depends(validate_api_key)])
 async def query_stream_endpoint(
     request: QueryRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """
@@ -146,6 +188,14 @@ async def query_stream_endpoint(
                     latency_ms=trace.get("latency_ms"),
                     error_message=trace.get("error"),
                 )
+            background_tasks.add_task(
+                _run_judge_background,
+                request_id,
+                clean_query,
+                final_event.get("answer", ""),
+                [s for s in raw_sources if isinstance(s, dict)],
+                final_event.get("intent"),
+            )
 
     return StreamingResponse(
         _generate(),

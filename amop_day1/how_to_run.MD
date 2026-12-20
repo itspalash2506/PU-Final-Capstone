@@ -40,7 +40,7 @@ docker ps
 docker start qdrant
 
 # If container doesn't exist, create it fresh
-docker run -d --name qdrant -p 6333:6333 -v qdrant_data:/qdrant/storage qdrant/qdrant:latest
+docker run -d --name qdrant -p 6333:6333 -v amop_qdrant_1_13_6:/qdrant/storage qdrant/qdrant:v1.13.6
 
 # Verify it's up
 docker ps

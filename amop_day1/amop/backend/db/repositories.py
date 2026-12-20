@@ -1,9 +1,10 @@
 import json
 from datetime import datetime, timezone
 from typing import Optional
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.db.models import WorkOrder, QueryLog, Feedback, EvaluationResult, AgentTrace
+from backend.db.models import WorkOrder, QueryLog, Feedback, EvaluationResult, EvalOutputCache, AgentTrace, LLMJudgeScore
 from backend.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -147,6 +148,152 @@ class EvalResultRepo:
             .filter(EvaluationResult.eval_run_id == eval_run_id)
             .count()
         )
+
+    def get_recent_runs(self, limit: int = 10) -> list[dict]:
+        """Return the N most recent eval runs with aggregate scores and case counts."""
+        run_summaries = (
+            self.db.query(
+                EvaluationResult.eval_run_id,
+                func.max(EvaluationResult.created_at).label("run_at"),
+            )
+            .group_by(EvaluationResult.eval_run_id)
+            .order_by(func.max(EvaluationResult.created_at).desc())
+            .limit(limit)
+            .all()
+        )
+
+        runs = []
+        for run_id, run_at in run_summaries:
+            scores = self.get_run_summary(run_id)
+            case_count = (
+                self.db.query(EvaluationResult.test_case_id)
+                .filter(EvaluationResult.eval_run_id == run_id)
+                .distinct()
+                .count()
+            )
+            runs.append({
+                "eval_run_id": run_id,
+                "run_at": run_at.isoformat() if run_at else None,
+                "scores": scores,
+                "total_cases": case_count,
+            })
+        return runs
+
+    def get_per_case_scores(self, eval_run_id: str) -> list[dict]:
+        """Return per-test-case metric scores for a given eval run."""
+        rows = (
+            self.db.query(EvaluationResult)
+            .filter(EvaluationResult.eval_run_id == eval_run_id)
+            .all()
+        )
+        from collections import defaultdict
+        cases: dict[str, dict] = defaultdict(dict)
+        for row in rows:
+            cases[row.test_case_id][row.metric_name] = row.score
+        return [{"id": case_id, "scores": scores} for case_id, scores in cases.items()]
+
+
+class EvalOutputCacheRepo:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def upsert_many(self, outputs: list[dict]) -> None:
+        """Save/update actual_output for each test case. Keyed on test_case_id."""
+        for item in outputs:
+            existing = self.db.get(EvalOutputCache, item["test_case_id"])
+            if existing:
+                existing.actual_output = item["actual_output"]
+                existing.retrieval_context = item.get("retrieval_context")
+                existing.updated_at = __import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                )
+            else:
+                self.db.add(EvalOutputCache(
+                    test_case_id=item["test_case_id"],
+                    actual_output=item["actual_output"],
+                    retrieval_context=item.get("retrieval_context"),
+                ))
+        self.db.commit()
+
+    def get_all(self) -> dict[str, dict]:
+        """Return {test_case_id: {actual_output, retrieval_context}} for all cached cases."""
+        rows = self.db.query(EvalOutputCache).all()
+        return {
+            row.test_case_id: {
+                "actual_output": row.actual_output,
+                "retrieval_context": json.loads(row.retrieval_context) if row.retrieval_context else [],
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+            for row in rows
+        }
+
+
+class LLMJudgeRepo:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def create(self, query_log_id: str, scores: dict) -> LLMJudgeScore:
+        obj = LLMJudgeScore(
+            query_log_id=query_log_id,
+            overall_score=scores["overall"],
+            groundedness=scores["groundedness"],
+            actionability=scores["actionability"],
+            completeness=scores["completeness"],
+            specificity=scores["specificity"],
+            safety=scores["safety"],
+            reasoning=scores.get("reasoning"),
+            model_used=scores.get("model_used"),
+            passed=scores.get("passed", False),
+        )
+        self.db.add(obj)
+        self.db.commit()
+        self.db.refresh(obj)
+        return obj
+
+    def get_by_query_log_id(self, query_log_id: str) -> Optional[LLMJudgeScore]:
+        return (
+            self.db.query(LLMJudgeScore)
+            .filter(LLMJudgeScore.query_log_id == query_log_id)
+            .first()
+        )
+
+    def get_recent(self, limit: int = 20) -> list[dict]:
+        rows = (
+            self.db.query(LLMJudgeScore, QueryLog.query_text)
+            .join(QueryLog, LLMJudgeScore.query_log_id == QueryLog.id)
+            .order_by(LLMJudgeScore.created_at.desc())
+            .limit(min(limit, 100))
+            .all()
+        )
+        return [
+            {
+                "query_log_id": score.query_log_id,
+                "query_text": query_text,
+                "overall_score": score.overall_score,
+                "groundedness": score.groundedness,
+                "actionability": score.actionability,
+                "completeness": score.completeness,
+                "specificity": score.specificity,
+                "safety": score.safety,
+                "reasoning": score.reasoning,
+                "passed": score.passed,
+                "model_used": score.model_used,
+                "created_at": score.created_at.isoformat(),
+            }
+            for score, query_text in rows
+        ]
+
+    def get_aggregate_stats(self) -> dict:
+        rows = self.db.query(LLMJudgeScore).all()
+        if not rows:
+            return {"total_scored": 0}
+        n = len(rows)
+        dims = ["groundedness", "actionability", "completeness", "specificity", "safety"]
+        stats = {dim: round(sum(getattr(r, dim) for r in rows) / n, 4) for dim in dims}
+        stats["overall"] = round(sum(r.overall_score for r in rows) / n, 4)
+        stats["pass_rate"] = round(sum(1 for r in rows if r.passed) / n, 4)
+        stats["total_scored"] = n
+        return stats
 
 
 class AgentTraceRepo:

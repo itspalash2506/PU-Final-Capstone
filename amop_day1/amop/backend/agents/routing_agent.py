@@ -81,12 +81,18 @@ def routing_node(state: AgentState) -> dict:
         basis = "unassigned"
         history_count = 0
 
+        recommended_count: Optional[int] = None
+        backup_count: Optional[int] = None
+
         if alpha_machine_id:
             history = _query_technician_history(alpha_machine_id)
             history_count = sum(cnt for _, cnt in history)
             if history:
                 recommended = history[0][0]
-                backup = history[1][0] if len(history) >= 2 else None
+                recommended_count = history[0][1]
+                if len(history) >= 2:
+                    backup = history[1][0]
+                    backup_count = history[1][1]
                 basis = "machine_history"
 
         # Fallback: scan retrieved docs from RAG result
@@ -101,7 +107,10 @@ def routing_node(state: AgentState) -> dict:
                 counter = Counter(techs)
                 most_common = counter.most_common(2)
                 recommended = most_common[0][0]
-                backup = most_common[1][0] if len(most_common) >= 2 else None
+                recommended_count = most_common[0][1]
+                if len(most_common) >= 2:
+                    backup = most_common[1][0]
+                    backup_count = most_common[1][1]
                 basis = "document_similarity"
 
         routing_result = {
@@ -111,6 +120,9 @@ def routing_node(state: AgentState) -> dict:
             "urgency_detail": urgency_detail,
             "assignment_basis": basis,
             "technician_history_count": history_count,
+            "recommended_count": recommended_count,
+            "backup_count": backup_count,
+            "machine_id": alpha_machine_id,
         }
 
         status = "success" if recommended != "unassigned" else "no_history"

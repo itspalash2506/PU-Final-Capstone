@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import SourcesList from './SourcesList';
 import RoutingPanel from './RoutingPanel';
 import RCAPanel, { RCAAnswer } from './RCAPanel';
@@ -30,6 +30,10 @@ export default function AnswerPanel({ result, streamingText = '', isStreaming = 
   });
 
   const [activeTab, setActiveTab] = useState('answer');
+
+  useEffect(() => {
+    if (intent === 'rca' && rca_result) setActiveTab('rca');
+  }, [intent, rca_result]);
 
   const totalAgentMs = agent_traces.reduce((s, t) => s + (t.latency_ms || 0), 0);
 

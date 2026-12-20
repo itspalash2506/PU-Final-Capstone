@@ -91,11 +91,43 @@ class PredictionResponse(BaseModel):
     features_used: list[str]
 
 
+# ── LLM Judge ─────────────────────────────────────────────────────────────────
+
+class JudgeScoreResponse(BaseModel):
+    query_log_id: str
+    query_text: Optional[str] = None
+    overall_score: float
+    groundedness: float
+    actionability: float
+    completeness: float
+    specificity: float
+    safety: float
+    reasoning: Optional[str] = None
+    passed: bool
+    model_used: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class JudgeStatsResponse(BaseModel):
+    total_scored: int
+    overall: float = 0.0
+    groundedness: float = 0.0
+    actionability: float = 0.0
+    completeness: float = 0.0
+    specificity: float = 0.0
+    safety: float = 0.0
+    pass_rate: float = 0.0
+
+
 # ── Evaluation ────────────────────────────────────────────────────────────────
 
 class EvalRequest(BaseModel):
     run_id: Optional[str] = None
     test_cases: list[dict] = Field(default_factory=list)
+    use_cached_outputs: bool = Field(
+        default=False,
+        description="Skip live RAG calls and reuse outputs cached from the previous run",
+    )
 
 
 class EvalResponse(BaseModel):

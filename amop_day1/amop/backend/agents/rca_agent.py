@@ -11,6 +11,7 @@ Follows the same fallback pattern as generator.py — tries primary model then
 configured fallbacks so a single rate-limit does not break the pipeline.
 """
 
+import re
 import time
 
 from openai import RateLimitError, BadRequestError, NotFoundError
@@ -82,6 +83,19 @@ def _build_rca_context(docs: list[dict]) -> str:
     return "\n\n".join(parts) if parts else "No relevant records found."
 
 
+_SAFETY_ANNOTATION_RE = re.compile(
+    r'^(?:USER|SYSTEM|RESPONSE)[_ ]SAFETY\s*:\s*\S+$', re.IGNORECASE
+)
+
+
+def _strip_safety_annotations(text: str) -> str:
+    """Remove Nemotron-style safety metadata appended at end of response."""
+    lines = text.rstrip().split('\n')
+    while lines and _SAFETY_ANNOTATION_RE.match(lines[-1].strip()):
+        lines.pop()
+    return '\n'.join(lines).rstrip()
+
+
 def _call_rca_llm(query: str, docs: list[dict]) -> str:
     settings = get_settings()
     context = _build_rca_context(docs)
@@ -107,7 +121,7 @@ def _call_rca_llm(query: str, docs: list[dict]) -> str:
                 temperature=0.1,
             )
             logger.info("RCA LLM generation successful", extra={"model": model})
-            return content
+            return _strip_safety_annotations(content)
         except (RateLimitError, BadRequestError, NotFoundError, ValueError) as exc:
             logger.warning("RCA model unavailable, trying fallback", extra={"model": model, "error": str(exc)})
             last_exc = exc

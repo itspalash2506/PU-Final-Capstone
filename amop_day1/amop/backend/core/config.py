@@ -30,6 +30,16 @@ class Settings(BaseSettings):
         default="",
         env="OPENROUTER_ROUTER_FALLBACK_MODELS",
     )
+    # Judge model must be stronger than the answer-generation model.
+    # nvidia/nemotron-3-ultra-550b-a55b was built specifically as an evaluator/reward model.
+    openrouter_judge_model: str = Field(
+        default="nvidia/nemotron-3-ultra-550b-a55b:free",
+        env="OPENROUTER_JUDGE_MODEL",
+    )
+    openrouter_judge_fallback_models: str = Field(
+        default="meta-llama/llama-3.3-70b-instruct:free",
+        env="OPENROUTER_JUDGE_FALLBACK_MODELS",
+    )
 
     # ── API Auth ───────────────────────────────────────────────────────────────
     amop_api_key: str = Field(..., env="AMOP_API_KEY")

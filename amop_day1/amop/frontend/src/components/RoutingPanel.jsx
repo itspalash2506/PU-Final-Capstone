@@ -17,6 +17,9 @@ export default function RoutingPanel({ routing }) {
     urgency_detail,
     assignment_basis,
     machine_id,
+    technician_history_count,
+    recommended_count,
+    backup_count,
   } = routing;
 
   const urgencyColor = URGENCY_COLORS[urgency?.toLowerCase()] || '#94a3b8';
@@ -39,6 +42,11 @@ export default function RoutingPanel({ routing }) {
           <div>
             <div className="routing-tech__role">Recommended Technician</div>
             <div className="routing-tech__name">{recommended_technician || 'Unassigned'}</div>
+            {recommended_count != null && technician_history_count > 0 && (
+              <div className="routing-tech__count">
+                {recommended_count} of {technician_history_count} assignments
+              </div>
+            )}
           </div>
         </div>
 
@@ -48,6 +56,11 @@ export default function RoutingPanel({ routing }) {
             <div>
               <div className="routing-tech__role">Backup Technician</div>
               <div className="routing-tech__name">{backup_technician}</div>
+              {backup_count != null && technician_history_count > 0 && (
+                <div className="routing-tech__count">
+                  {backup_count} of {technician_history_count} assignments
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -57,9 +70,10 @@ export default function RoutingPanel({ routing }) {
         <div className="routing-basis">
           Assignment basis:{' '}
           <span className="routing-basis__value">
-            {assignment_basis === 'machine_history' ? 'Machine history' : 'Document similarity'}
+            {assignment_basis === 'machine_history'
+              ? `Machine history${machine_id ? ` for ${machine_id}` : ''}`
+              : 'Document similarity'}
           </span>
-          {machine_id && ` for machine ${machine_id}`}
         </div>
       )}
     </div>

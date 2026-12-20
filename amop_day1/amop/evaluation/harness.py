@@ -23,21 +23,81 @@ from __future__ import annotations
 import os
 import uuid
 import warnings
+import asyncio
+import json
 from typing import Optional
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 
-def _configure_deepeval_openrouter() -> str:
+from deepeval.models import DeepEvalBaseLLM  # noqa: E402
+
+
+class OpenRouterDeepEvalLLM(DeepEvalBaseLLM):
+    """DeepEval judge model backed by the project's OpenRouter client."""
+
+    def __init__(self, model_name: str):
+        self._model_name = model_name
+        super().__init__(model_name=model_name)
+
+    def load_model(self):
+        return None
+
+    def get_model_name(self, *args, **kwargs) -> str:
+        return self._model_name
+
+    def generate(self, prompt: str = "", schema=None, **kwargs):
+        from backend.clients.openrouter import call_with_key_rotation
+
+        messages = [{"role": "user", "content": prompt}]
+        if schema is not None:
+            schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=True)
+            messages.insert(
+                0,
+                {
+                    "role": "system",
+                    "content": (
+                        "Return only valid JSON matching this JSON schema. "
+                        f"Do not include markdown fences. Schema: {schema_json}"
+                    ),
+                },
+            )
+
+        content = call_with_key_rotation(
+            model=self._model_name,
+            messages=messages,
+            temperature=0.0,
+        )
+        if schema is None:
+            return content
+
+        try:
+            return schema.model_validate_json(content)
+        except Exception:
+            start = content.find("{")
+            end = content.rfind("}")
+            if start >= 0 and end > start:
+                return schema.model_validate_json(content[start : end + 1])
+            raise
+
+    async def a_generate(self, prompt: str = "", schema=None, **kwargs):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None,
+            lambda: self.generate(prompt, schema=schema, **kwargs),
+        )
+
+
+def _configure_deepeval_openrouter() -> OpenRouterDeepEvalLLM:
     """
     Point DeepEval's internal LLM judge at OpenRouter via OpenAI-compatible env vars.
-    Returns the model name to pass to metric constructors.
+    Returns a custom DeepEval model object so OpenRouter model IDs are accepted.
     """
     from backend.core.config import get_settings
     settings = get_settings()
     os.environ.setdefault("OPENAI_API_KEY", settings.openrouter_api_key)
     os.environ.setdefault("OPENAI_API_BASE", settings.openrouter_base_url)
-    return settings.openrouter_model
+    return OpenRouterDeepEvalLLM(settings.openrouter_model)
 
 
 _EVAL_MODEL = _configure_deepeval_openrouter()
@@ -76,7 +136,7 @@ def _build_metrics(thresholds: dict[str, float] | None = None) -> list[tuple[str
                 # Older deepeval — no model parameter
                 metric = cls(threshold=kwargs["threshold"])
             result.append((name, metric))
-        except (ImportError, AttributeError) as exc:
+        except (ImportError, AttributeError, ValueError) as exc:
             logger.warning(f"Metric {name} unavailable: {exc}")
 
     _try_add("answer_relevancy",     "deepeval.metrics.AnswerRelevancyMetric",     {"threshold": t["answer_relevancy"]})

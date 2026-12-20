@@ -89,6 +89,8 @@ def parse_csv(content: str) -> list[dict]:
     """
     reader = csv.DictReader(StringIO(content))
     rows: list[dict] = []
+    seen_ids: set[str] = set()
+    duplicate_count = 0
 
     for raw in reader:
         row = {k.strip().lower(): (v or "").strip() for k, v in raw.items()}
@@ -103,8 +105,14 @@ def parse_csv(content: str) -> list[dict]:
         has_notes = not _is_filler(info)
         primary_tech, all_techs = _parse_techs(row.get("tech", ""))
 
+        row_id = _row_id(machine_id, date_received, issue)
+        if row_id in seen_ids:
+            duplicate_count += 1
+            continue
+        seen_ids.add(row_id)
+
         rows.append({
-            "id": _row_id(machine_id, date_received, issue),
+            "id": row_id,
             "machine_id": machine_id,
             "issue_description": issue,
             "technician_notes": info if has_notes else None,
@@ -114,7 +122,7 @@ def parse_csv(content: str) -> list[dict]:
             "created_at": _parse_date(row.get("date_received", "")) or datetime.utcnow(),
         })
 
-    logger.info("CSV parsed", extra={"rows": len(rows)})
+    logger.info("CSV parsed", extra={"rows": len(rows), "duplicates_skipped": duplicate_count})
     return rows
 
 
